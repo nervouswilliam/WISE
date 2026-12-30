@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { supabase } from "../supabaseClient";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import authService from "../services/authService";
 import {
   Box,
   Button,
@@ -21,12 +21,18 @@ export default function ResetPasswordPage() {
   const [message, setMessage] = useState(null);
   const [error, setError] = useState(null);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const token = searchParams.get("token");
 
   const handleReset = async (e) => {
     e.preventDefault();
     setError(null);
     setMessage(null);
 
+    if (!token) {
+      setError("This reset link is missing its token. Please request a new one.");
+      return;
+    }
     if (password !== confirmPassword) {
       setError("Passwords do not match.");
       return;
@@ -34,8 +40,7 @@ export default function ResetPasswordPage() {
 
     setLoading(true);
     try {
-      const { data, error } = await supabase.auth.updateUser({ password });
-      if (error) throw error;
+      await authService.confirmPasswordReset(token, password);
       setMessage("Your password has been successfully updated!");
       setTimeout(() => navigate("/login"), 2500);
     } catch (err) {

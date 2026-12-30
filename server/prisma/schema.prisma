@@ -1,0 +1,296 @@
+// Wisely backend data model.
+//
+// Reconstructed from the live Supabase project this backend replaces - there was never a
+// single source of truth for this schema before (no migration history, no ORM), so this
+// file IS that source of truth going forward. A few tables (orders/order_items, expenses)
+// were never fully inspected against the original Supabase project during reconstruction;
+// their shape here is a reasonable, intentionally-designed best guess based on how the
+// frontend uses them; `migrate-from-supabase.js` should be the final word if the actual
+// migrated data reveals a mismatch.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Replaces Supabase Auth's auth.users. Credentials live here; `must_reset_password` is
+// set for accounts migrated from Supabase, since Supabase's password hashes can't be
+// carried over into a different auth system.
+model User {
+  id                 String   @id @default(uuid())
+  email              String   @unique
+  passwordHash       String?  @map("password_hash")
+  mustResetPassword  Boolean  @default(false) @map("must_reset_password")
+  name               String?
+  imageUrl           String?  @map("image_url")
+  countryCode        String?  @map("country_code")
+  phoneNumber        String?  @map("phone_number")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  profile            Profile?
+  businessProfile    BusinessProfile?
+  ownedTeamMembers   TeamMember[]      @relation("OwnerTeamMembers")
+  teamMembership     TeamMember?       @relation("MemberTeamMembership")
+  products           Product[]
+  categories         Category[]
+  suppliers          Supplier[]
+  customers          Customer[]
+  transactions       Transaction[]
+  notifications      Notification[]
+  expenses           Expense[]
+  orders             Order[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@map("users")
+}
+
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("password_reset_tokens")
+}
+
+// Single source of truth for a user's name/picture, visible to everyone in the same
+// business (owner + staff) - kept as its own table for schema-parity with the source
+// system, even though a real backend's own authorization code could read User directly;
+// consolidating later is a reasonable follow-up, not required for Phase 1.
+model Profile {
+  id        String   @id @map("id")
+  user      User     @relation(fields: [id], references: [id], onDelete: Cascade)
+  name      String?
+  avatarUrl String?  @map("avatar_url")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("profiles")
+}
+
+// Per-business branding (company name + logo), keyed by the owner - shown to the owner
+// and their staff in the app's top bar.
+model BusinessProfile {
+  ownerId     String   @id @map("owner_id")
+  owner       User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  businessName String? @map("business_name")
+  logoUrl     String?  @map("logo_url")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("business_profile")
+}
+
+enum TeamRole {
+  manager
+  cashier
+  purchasing
+}
+
+enum TeamMemberStatus {
+  pending
+  active
+}
+
+// Staff linked to an owner's business. A member_user_id of null + status=pending means
+// the invite hasn't been accepted (claimed) yet.
+model TeamMember {
+  id             String            @id @default(uuid())
+  ownerId        String            @map("owner_id")
+  owner          User              @relation("OwnerTeamMembers", fields: [ownerId], references: [id], onDelete: Cascade)
+  memberUserId   String?           @unique @map("member_user_id")
+  member         User?             @relation("MemberTeamMembership", fields: [memberUserId], references: [id], onDelete: SetNull)
+  email          String
+  role           TeamRole
+  status         TeamMemberStatus  @default(pending)
+  invitedAt      DateTime          @default(now()) @map("invited_at")
+  joinedAt       DateTime?         @map("joined_at")
+
+  @@map("team_members")
+}
+
+model Category {
+  id       Int      @id @default(autoincrement())
+  userId   String   @map("user_id")
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name     String
+  products CategoriesProduct[]
+
+  @@map("categories")
+}
+
+model Supplier {
+  id          Int      @id @default(autoincrement())
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  countryCode String?  @map("country_code")
+  phone       String?
+  email       String?
+  address     String?
+  notes       String?
+  products    SupplierProduct[]
+  orders      Order[]
+
+  @@map("suppliers")
+}
+
+// Products use a human-entered SKU-style id (e.g. "PK001"), not a generated one -
+// matches how every product page/form in the frontend already treats it.
+model Product {
+  id            String   @id
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  price         Decimal  @db.Decimal(14, 2)
+  sellingPrice  Decimal  @map("selling_price") @db.Decimal(14, 2)
+  stock         Int      @default(0)
+  lowStock      Int      @default(0) @map("low_stock")
+  imageUrl      String?  @map("image_url")
+
+  categories    CategoriesProduct[]
+  suppliers     SupplierProduct[]
+  transactionItems TransactionItem[]
+  orders        Order[]
+  notifications Notification[]
+
+  @@map("products")
+}
+
+model CategoriesProduct {
+  productId  String   @map("product_id")
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  categoryId Int      @map("category_id")
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([productId, categoryId])
+  @@map("categories_product")
+}
+
+model SupplierProduct {
+  productId  String   @map("product_id")
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplierId Int      @map("supplier_id")
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@id([productId, supplierId])
+  @@map("supplier_product")
+}
+
+model Customer {
+  id          String        @id @default(uuid())
+  userId      String        @map("user_id")
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  countryCode String?       @map("country_code")
+  phone       String?
+  email       String?
+  address     String?
+  notes       String?
+  createdAt   DateTime      @default(now()) @map("created_at")
+  transactions Transaction[]
+
+  @@map("customers")
+}
+
+// transaction_type_id 1 = sale (the only value this app has ever actually used - no
+// lookup table existed in the source system either). product_id/priceperUnit/quantity
+// are legacy flat columns from an older single-item shape, kept only because existing
+// rows may still use them; new sales should always go through TransactionItem instead.
+model Transaction {
+  id                String   @id @default(uuid())
+  transactionTypeId Int      @default(1) @map("transaction_type_id")
+  userId            String   @map("user_id")
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customerId        String?  @map("customer_id")
+  customer          Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  productId         String?  @map("product_id")
+  priceperUnit      Decimal? @map("price_per_unit") @db.Decimal(14, 2)
+  quantity          Int?
+  reason            String?
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  items             TransactionItem[]
+
+  @@map("transactions")
+}
+
+model TransactionItem {
+  id            Int         @id @default(autoincrement())
+  transactionId String      @map("transaction_id")
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  productId     String      @map("product_id")
+  product       Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  userId        String      @map("user_id")
+  quantity      Int
+  pricePerUnit  Decimal     @map("price_per_unit") @db.Decimal(14, 2)
+  subtotal      Decimal     @db.Decimal(14, 2)
+  paymentMethod String?     @map("payment_method")
+
+  @@map("transaction_items")
+}
+
+enum OrderStatus {
+  Pending
+  Done
+  Cancelled
+}
+
+// A restock order for one product. "Done" with actual_arrival set means stock has
+// already been added for it - importing/creating a Done order must never double-apply
+// that increment (see AddProductStockPage / OrderDetailPage's "mark received" flow).
+model Order {
+  id               Int         @id @default(autoincrement())
+  userId           String      @map("user_id")
+  user             User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId        String      @map("product_id")
+  product          Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplierId       Int?        @map("supplier_id")
+  supplier         Supplier?   @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  quantityOrdered  Int         @map("quantity_ordered")
+  quantityReceived Int         @default(0) @map("quantity_received")
+  unitPrice        Decimal     @map("unit_price") @db.Decimal(14, 2)
+  subtotal         Decimal     @db.Decimal(14, 2)
+  totalCost        Decimal     @map("total_cost") @db.Decimal(14, 2)
+  status           OrderStatus @default(Pending)
+  expectedArrival  DateTime?   @map("expected_arrival")
+  actualArrival    DateTime?   @map("actual_arrival")
+  notes            String?
+  createdAt        DateTime    @default(now()) @map("created_at")
+
+  @@map("orders")
+}
+
+model Notification {
+  id        Int      @id @default(autoincrement())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String?  @map("product_id")
+  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  message   String
+  type      String
+  sent      Boolean  @default(false)
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("notifications")
+}
+
+model Expense {
+  id          Int      @id @default(autoincrement())
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category    String
+  amount      Decimal  @db.Decimal(14, 2)
+  description String?
+  expenseDate DateTime @map("expense_date")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("expenses")
+}

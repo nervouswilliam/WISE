@@ -1,140 +1,72 @@
-// You can use fetch, but axios is common with React
-import axios from "axios";
-const BASE_URL = import.meta.env.VITE_API_BASE_URL;
+import { api, setToken } from './apiClient.js';
 
-// import { createClient } from '@supabase/supabase-js'
-
-// const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
-// const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
-// const supabase = createClient(supabaseUrl, supabaseAnonKey)
-
-import { supabase } from '../supabaseClient';
-
-// const login = async (name, password) => {
-//   const response = await axios.post(`${BASE_URL}/auth/login`, { name, password });
-//   const sessionId = response.data.output_schema["session-id"]
-//   console.log(sessionId)
-//   return sessionId;
-// };
+// Auth now runs against the new independent backend (see ../../../server) instead of
+// Supabase Auth - the other half of Phase 1's proof-of-concept slice, alongside Products.
+//
+// whoami()'s return shape intentionally mimics Supabase's old `user` object
+// ({ id, email, user_metadata }), since App.jsx/Layout.jsx/SettingsPage.jsx/
+// DashboardGrid.jsx all still read it that way and haven't been migrated yet - adapting
+// the new response at this boundary means those files don't need touching in Phase 1.
+//
+// Everything below the "not yet ported" marker still depends on an active Supabase
+// session that no longer exists now that login goes through the new backend instead -
+// they're Phase 2+ work (the Profile domain), not silently broken Supabase calls.
 
 const login = async (email, password) => {
-  const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    })
-
-    if (error) throw error
-    return data.session.access_token
-}
-
-// const signup = async (formData) => {
-//   const response = await axios.post(`${BASE_URL}/user/sign-up`, formData)
-//   return response.data;
-// }
-
+  const { token } = await api.post('/api/auth/login', { email, password }, { auth: false });
+  setToken(token);
+  return token;
+};
 
 const signup = async (formData) => {
   const { email, password, name, countryCode, phoneNumber, imageUrl } = formData;
-
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: {
-        name,
-        countryCode,
-        phoneNumber,
-        imageUrl, // custom metadata
-      },
-    },
-  });
-
-  if (error) throw error;
-  return data.user;
+  const { token, user } = await api.post(
+    '/api/auth/signup',
+    { email, password, name, countryCode, phoneNumber, imageUrl },
+    { auth: false }
+  );
+  setToken(token);
+  return user;
 };
 
-const whoami = async() => {
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
-
-  if (error) throw error;
-  return user;
-}
-
-async function validateToken() {
-  try {
-    const response = await axios.get(`${BASE_URL}/auth/who-am-i`, {
-      headers: { Authorization: localStorage.getItem("token") },
-    });
-    return response.status === 200; // valid token
-  } catch (err) {
-    if (err.response && err.response.status === 401) {
-      return false; // invalid/expired token
-    }
-    throw err; // some other error
-  }
-}
-
-// const logout = async () => {
-//   console.log(localStorage.getItem("token"))
-//   const response = await axios.delete(
-//     `${BASE_URL}/auth/logout`,
-//     {
-//       headers:{
-//         "Authorization": localStorage.getItem("token")
-//       }
-//     }
-//   );
-//   localStorage.removeItem("token");
-//   localStorage.removeItem("isAuthenticated");
-// };
+const whoami = async () => {
+  const { user } = await api.get('/api/auth/me');
+  return {
+    id: user.id,
+    email: user.email,
+    user_metadata: {
+      name: user.name,
+      imageUrl: user.imageUrl,
+      countryCode: user.countryCode,
+      phoneNumber: user.phoneNumber,
+    },
+  };
+};
 
 const logout = async () => {
-  const { error } = await supabase.auth.signOut();
-
-  if (error) {
-    console.error('Error signing out:', error.message);
-  } else {
-    console.log('Signed out successfully');
-  }
-
+  setToken(null);
 };
 
-const updateUser = async(user) =>{
-    console.log("Updating user with data:", user);
-    const { data, error } = await supabase.auth.updateUser({
-      data:{...user}
-    });
-
-    if (error) throw error;
-    return data;
-}
-
-const changeEmail = async (newEmail) => {
-  const { data, error } = await supabase.auth.updateUser(
-    { email: newEmail },
-  );
-  if (error) throw error;
-  return data;
+const resetPassword = async (email) => {
+  return api.post('/api/auth/password-reset/request', { email }, { auth: false });
 };
 
-const resetPassword = async(email) => {
-  console.log("url:", import.meta.env.VITE_APP_URL)
-  const { data, error } = await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: `${import.meta.env.VITE_APP_URL}/reset-password`,
-  });
-
-  if (error) throw error;
-  return data;
+const confirmPasswordReset = async (token, newPassword) => {
+  return api.post('/api/auth/password-reset/confirm', { token, newPassword }, { auth: false });
 };
 
-const deleteAccount = async() => {
-  const { error } = await supabase.auth.deleteUser();
-
-  if (error) throw error;
+// --- Not yet ported (Phase 2+ Profile domain) ---
+// These used to call Supabase Auth directly, which no longer has an active session to
+// act on now that login goes through the new backend. Failing clearly here beats
+// silently hitting a Supabase error about a missing session.
+const notPortedYet = (name) => async () => {
+  throw new Error(`${name} isn't available yet - this moves to the new backend in a later phase.`);
 };
+
+const updateUser = notPortedYet('Updating your profile');
+const changeEmail = notPortedYet('Changing your email');
+const deleteAccount = notPortedYet('Deleting your account');
+const validateToken = async () => true; // the backend verifies the token on every request anyway
 
 export default {
   login,
@@ -142,8 +74,9 @@ export default {
   signup,
   whoami,
   resetPassword,
+  confirmPasswordReset,
   validateToken,
   updateUser,
   deleteAccount,
-  changeEmail
+  changeEmail,
 };

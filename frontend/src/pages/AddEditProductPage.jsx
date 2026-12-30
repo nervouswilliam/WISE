@@ -17,9 +17,7 @@ import SaveIcon from '@mui/icons-material/Save';
 import AddIcon from '@mui/icons-material/Add';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 
-import productService from '../services/productService'; 
-import transactionService from '../services/transactionService';
-import { supabase } from '../supabaseClient';
+import productService from '../services/productService';
 import Loading from '../components/loading';
 import supplierService from '../services/supplierService';
 
@@ -39,11 +37,6 @@ function AddEditProductPage({ user }) {
         low_stock:0,
     });
 
-    const [transaction, setTransaction] = useState({
-        transaction_type_id: 0,
-        reason: '',
-    });
-
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [categories, setCategories] = useState([]);
@@ -55,7 +48,6 @@ function AddEditProductPage({ user }) {
     useEffect(() => {
         const fetchProductData = async () => {
             if (isEditMode) {
-                setTransaction({ transaction_type_id: 2 });
                 try {
                     setLoading(true);
                     const response = await productService.getProductDetail(id, user);
@@ -65,7 +57,7 @@ function AddEditProductPage({ user }) {
                         imageUrl: fetchedData.image_url,
                         category: fetchedData.category_name,
                         supplier: fetchedData.supplier_name,
-                    }); 
+                    });
                 } catch (err) {
                     console.error("Error fetching product data: ", err);
                     setError("Failed to load product details.");
@@ -74,7 +66,6 @@ function AddEditProductPage({ user }) {
                 }
             } else {
                 setLoading(false);
-                setTransaction({ transaction_type_id: 3 });
             }
         };
         fetchProductData();
@@ -144,8 +135,6 @@ function AddEditProductPage({ user }) {
         }
 
         try {
-            const userId = (await supabase.auth.getUser()).data.user.id;
-
             const submissionData = {
                 id: product.id,
                 name: product.name,
@@ -153,54 +142,21 @@ function AddEditProductPage({ user }) {
                 selling_price: parseInt(product.selling_price, 10),
                 stock: parseInt(product.stock, 10),
                 image_url: product.imageUrl,
-                low_stock:product.low_stock,
-                user_id: userId,
+                low_stock: product.low_stock,
             };
 
-            console.log("category", product.category);
-
-            const categoryId = await productService.getCategoryId(product.category, user);
-
-            console.log("categoryId", categoryId);
-            
-            const categoryData = {
-                product_id: product.id,
-                category_id: categoryId,
-            }
-            
-            const supplierId = await supplierService.getSupplierId(product.supplier, user);
-            console.log("supplierId", supplierId);
-            const supplierData = {
-                product_id: product.id,
-                supplier_id: supplierId,
-            }
-
-            const transactionData = {
-                transaction_type_id: transaction.transaction_type_id,
-                product_id: product.id,
-                price_per_unit: parseInt(product.price, 10),
-                quantity: parseInt(product.stock, 10),
-                reason: transaction.reason,
-                user_id: userId,
-            };
-
-            const existingCategory = categories.find(cat => cat.name === product.category);
-            if (!existingCategory) {
-                console.log("masuk sini ngentot")
-                await productService.addProductCategory(product.category, submissionData.id);
-            }
-            
+            // Category/supplier are resolved (or created, if new) server-side by name now -
+            // no need to look up or create them here first.
             if (isEditMode) {
-                await productService.editProductDetail(submissionData.id, submissionData, categoryData, supplierData);
+                await productService.editProductDetail(submissionData.id, submissionData, product.category, product.supplier);
             } else {
-                await productService.addProductDetail(submissionData, categoryData, supplierData);
-                await transactionService.addTransaction(transactionData);
+                await productService.addProductDetail(submissionData, product.category, product.supplier);
             }
             alert(`Product ${isEditMode ? 'updated' : 'added'} successfully!`);
             navigate(`/product/${submissionData.id}`);
         } catch (err) {
             console.error("Error submitting product data:", err);
-            setError("Failed to save product. Please try again.");
+            setError(err.message || "Failed to save product. Please try again.");
         }
     };
 
@@ -406,20 +362,6 @@ function AddEditProductPage({ user }) {
                                 </MenuItem>
                             ))}
                         </Select>
-                    </Grid>
-
-                    {/* Reason */}
-                    <Grid size={{ xs: 12, md: 6 }}>
-                        <TextField
-                            fullWidth
-                            label="Reason"
-                            name="reason"
-                            value={transaction.reason}
-                            onChange={(e) =>
-                                setTransaction(prev => ({ ...prev, reason: e.target.value }))
-                            }
-                            required
-                        />
                     </Grid>
 
                     {/* Submit */}

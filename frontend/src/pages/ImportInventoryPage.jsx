@@ -30,7 +30,6 @@ import UploadFileIcon from '@mui/icons-material/UploadFile';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import productService from '../services/productService';
-import supplierService from '../services/supplierService';
 
 const PRIMARY_COLOR = '#6f42c1';
 const STEPS = ['Upload file', 'Map columns', 'Review & import'];
@@ -190,8 +189,6 @@ function ImportInventoryPage({ user }) {
         const toImport = previewRows.filter((r) => r.status === 'ok');
         const skipped = previewRows.filter((r) => r.status === 'skipped').length;
 
-        const categoryCache = {};
-        const supplierCache = {};
         let imported = 0;
         let failed = 0;
         const failures = [];
@@ -199,35 +196,8 @@ function ImportInventoryPage({ user }) {
         for (let i = 0; i < toImport.length; i++) {
             const row = toImport[i];
             try {
-                let categoryData;
-                if (row.category) {
-                    const key = row.category.toLowerCase();
-                    if (!(key in categoryCache)) {
-                        let id = await productService.getCategoryId(row.category, user);
-                        if (!id) id = await productService.createCategory(row.category, user.id);
-                        categoryCache[key] = id;
-                    }
-                    categoryData = { category_id: categoryCache[key] };
-                }
-
-                let supplierData;
-                if (row.supplier) {
-                    const key = row.supplier.toLowerCase();
-                    if (!(key in supplierCache)) {
-                        let id = await supplierService.getSupplierId(row.supplier, user);
-                        if (!id) {
-                            const { newData, error: supplierError } = await supplierService.addSupplier({
-                                name: row.supplier,
-                                user_id: user.id,
-                            });
-                            if (supplierError) throw supplierError;
-                            id = newData[0].id;
-                        }
-                        supplierCache[key] = id;
-                    }
-                    supplierData = { supplier_id: supplierCache[key] };
-                }
-
+                // Category/supplier are resolved (or created, if new) server-side by name,
+                // in the same request - no client-side lookup/create/cache needed anymore.
                 await productService.addProductDetail(
                     {
                         id: row.id,
@@ -237,10 +207,9 @@ function ImportInventoryPage({ user }) {
                         stock: row.stock,
                         low_stock: row.low_stock,
                         image_url: '',
-                        user_id: user.id,
                     },
-                    categoryData,
-                    supplierData
+                    row.category,
+                    row.supplier
                 );
                 imported++;
             } catch (err) {
