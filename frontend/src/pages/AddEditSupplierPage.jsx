@@ -19,7 +19,6 @@ import AddIcon from '@mui/icons-material/Add';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 
 import supplierService from '../services/supplierService'; // You'll need to create this service
-import { supabase } from '../supabaseClient';
 import Loading from '../components/loading';
 
 function AddEditSupplierPage({user}) {

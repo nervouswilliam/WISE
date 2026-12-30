@@ -37,7 +37,6 @@ import TeamPage from './pages/TeamPage.jsx';
 import CustomerPage from './pages/CustomerPage.jsx';
 import AddEditCustomerPage from './pages/AddEditCustomerPage.jsx';
 import CustomerDetailPage from './pages/CustomerDetailPage.jsx';
-import teamService from './services/teamService.js';
 import { hasRouteAccess, ROLE_DEFAULT_PATH } from './utils/roleAccess.js';
 
 // Wraps every authenticated page: bounces to /login if not signed in, and to the role's
@@ -65,21 +64,12 @@ function App() {
         const metadata  = data.user_metadata;
         const authId = data.id;
 
-        // First, silently accept any pending team invite addressed to this person's
-        // own verified email - safe to attempt every login, it's a no-op if there isn't one.
-        await teamService.acceptPendingInviteIfAny(authId, data.email);
-
-        // Then resolve which business this login should actually operate on: their own
-        // (owner), or - if they're active staff on someone else's team - that owner's.
-        // Every existing page/service in the app uses `user.id` as the business scope, so
-        // resolving it here means nothing downstream needs to change.
-        const membership = await teamService.getActiveMembership(authId);
-
-        setUser(
-          membership
-            ? { ...metadata, id: membership.owner_id, authId, role: membership.role, isStaff: true }
-            : { ...metadata, id: authId, authId, role: 'owner', isStaff: false }
-        );
+        // Invite claiming and owner-vs-staff resolution both now happen server-side
+        // (on login, and in every business-scoped request respectively) - whoami()
+        // already carries the resolved businessId/role/isStaff, so there's nothing left
+        // to do here. Every existing page/service in the app uses `user.id` as the
+        // business scope, so using businessId as `id` means nothing downstream changes.
+        setUser({ ...metadata, id: data.businessId, authId, role: data.role, isStaff: data.isStaff });
         const valid = data !== null
         setIsAuthenticated(valid);
       } catch (err) {

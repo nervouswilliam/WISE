@@ -1,55 +1,48 @@
-import { supabase } from '../supabaseClient';
+import { api } from './apiClient.js';
 
-const getExpenseList = async (user) => {
-  const { data, error } = await supabase
-    .from('expenses')
-    .select()
-    .eq('user_id', user.id)
-    .order('expense_date', { ascending: false });
-
-  if (error) {
+const getExpenseList = async (_user) => {
+  try {
+    return await api.get('/api/expenses');
+  } catch (error) {
     console.error('Error fetching expenses:', error);
     return [];
   }
-  return data;
 };
 
 const addExpense = async (expenseData) => {
-  const { data, error } = await supabase
-    .from('expenses')
-    .insert([expenseData])
-    .select();
-
-  if (error) {
+  try {
+    const expense = await api.post('/api/expenses', {
+      category: expenseData.category,
+      amount: Number(expenseData.amount),
+      description: expenseData.description ?? null,
+      expenseDate: expenseData.expense_date,
+    });
+    return [expense];
+  } catch (error) {
     console.error('Error adding expense:', error);
     throw error;
   }
-  return data;
 };
 
-const updateExpense = async (id, expenseData, user) => {
-  const { data, error } = await supabase
-    .from('expenses')
-    .update(expenseData)
-    .eq('id', id)
-    .eq('user_id', user.id)
-    .select();
-
-  if (error) {
+const updateExpense = async (id, expenseData, _user) => {
+  try {
+    const expense = await api.put(`/api/expenses/${encodeURIComponent(id)}`, {
+      category: expenseData.category,
+      amount: expenseData.amount !== undefined ? Number(expenseData.amount) : undefined,
+      description: expenseData.description,
+      expenseDate: expenseData.expense_date,
+    });
+    return [expense];
+  } catch (error) {
     console.error('Error updating expense:', error);
     throw error;
   }
-  return data;
 };
 
-const deleteExpense = async (id, user) => {
-  const { error } = await supabase
-    .from('expenses')
-    .delete()
-    .eq('id', id)
-    .eq('user_id', user.id);
-
-  if (error) {
+const deleteExpense = async (id, _user) => {
+  try {
+    await api.delete(`/api/expenses/${encodeURIComponent(id)}`);
+  } catch (error) {
     console.error('Error deleting expense:', error);
     throw error;
   }

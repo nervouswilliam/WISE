@@ -1,5 +1,5 @@
 -- CreateSchema
-CREATE SCHEMA IF NOT EXISTS "public";
+CREATE SCHEMA IF NOT EXISTS "wisely_app";
 
 -- CreateEnum
 CREATE TYPE "TeamRole" AS ENUM ('manager', 'cashier', 'purchasing');

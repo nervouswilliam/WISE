@@ -27,7 +27,6 @@ import productService from "../services/productService";
 import { useNavigate } from "react-router-dom";
 import AddIcon from '@mui/icons-material/Add';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
-import { supabase } from "../supabaseClient";
 import Loading from "../components/loading";
 
 const VIEW_MODE_STORAGE_KEY = "warehouseViewMode";

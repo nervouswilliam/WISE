@@ -106,7 +106,6 @@ import {
   InputLabel,
 } from '@mui/material';
 import DoneIcon from '@mui/icons-material/Done';
-import { supabase } from '../../supabaseClient';
 import { useNavigate } from 'react-router-dom';
 import transactionService from '../../services/transactionService';
 import Loading from '../loading';
@@ -129,35 +128,20 @@ function PaymentOptions({user, cartItems, totals, customer}) {
       price_per_unit: item.selling_price,
     }));
 
-    const {data, error} = await supabase.rpc('complete_sale',{
-      _user_id: user.id,
-      _items: items,
-      _payment_method: paymentMethod,
-    })
-
-    setLoading(false);
-
-    if (error) {
+    let transactionId;
+    try {
+      // Creates the sale + line items, decrements stock, and raises a low-stock
+      // notification server-side when a sold item's stock drops to/below its
+      // threshold - and links the customer in the same request, if one was selected.
+      transactionId = await transactionService.completeSale(user.id, items, paymentMethod, customer?.id);
+    } catch (error) {
       console.error('Error completing sale:', error);
+      setLoading(false);
       return;
     }
 
-    // complete_sale already creates a low-stock notification server-side when a sold
-    // item's stock drops to/below its threshold - no client-side check needed here.
-    if (customer) {
-      const { error: linkError } = await supabase
-        .from('transactions')
-        .update({ customer_id: customer.id })
-        .eq('id', data)
-        .eq('user_id', user.id);
-      if (linkError) {
-        // Non-fatal - the sale itself already succeeded, this just misses being
-        // attributed to the customer's purchase history.
-        console.error('Error linking sale to customer:', linkError);
-      }
-    }
-
-    navigate('/report/' + data);
+    setLoading(false);
+    navigate('/report/' + transactionId);
   };
 
 

@@ -7,7 +7,7 @@
     "postinstall": "prisma generate",
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "build": "prisma generate && prisma migrate deploy",
+    "build": "prisma generate",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
@@ -15,7 +15,9 @@
     "migrate-from-supabase": "node scripts/migrate-from-supabase.js"
   },
   "dependencies": {
+    "@prisma/adapter-pg": "^6.19.3",
     "@prisma/client": "^6.2.1",
+    "@vercel/functions": "^4.0.9",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

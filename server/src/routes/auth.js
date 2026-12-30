@@ -70,6 +70,14 @@ router.post('/login', async (req, res) => {
     return res.status(401).json({ error: 'Invalid email or password' });
   }
 
+  // Claims any pending invite addressed to this email on every login, not just at
+  // signup - an existing account can be invited to a team after the fact, same as the
+  // Supabase version's acceptPendingInviteIfAny did on every login.
+  await prisma.teamMember.updateMany({
+    where: { email, memberUserId: null, status: 'pending' },
+    data: { memberUserId: user.id, status: 'active', joinedAt: new Date() },
+  });
+
   const token = signToken(user.id);
   res.json({ token, user: publicUser(user) });
 });
@@ -77,6 +85,71 @@ router.post('/login', async (req, res) => {
 router.get('/me', requireAuth, async (req, res) => {
   const context = await resolveBusinessContext(req.user.id);
   res.json({ user: publicUser(req.user), ...context });
+});
+
+const updateMeSchema = z.object({
+  name: z.string().min(1).optional(),
+  imageUrl: z.string().optional().nullable(),
+  countryCode: z.string().optional().nullable(),
+  phoneNumber: z.string().optional().nullable(),
+  dashboardLayout: z.object({}).passthrough().optional().nullable(),
+});
+
+router.put('/me', requireAuth, async (req, res) => {
+  const parsed = updateMeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0].message });
+  }
+  const user = await prisma.user.update({ where: { id: req.user.id }, data: parsed.data });
+  res.json({ user: publicUser(user) });
+});
+
+router.delete('/me', requireAuth, async (req, res) => {
+  // Cascades (products, orders, transactions, team memberships, etc. all have
+  // onDelete: Cascade back to users) handle cleanup - nothing else to do here.
+  await prisma.user.delete({ where: { id: req.user.id } });
+  res.status(204).end();
+});
+
+const requestEmailChangeSchema = z.object({ newEmail: z.string().email() });
+
+router.post('/email-change/request', requireAuth, async (req, res) => {
+  const parsed = requestEmailChangeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'A valid email is required' });
+  }
+  const { newEmail } = parsed.data;
+  const existing = await prisma.user.findUnique({ where: { email: newEmail } });
+  if (existing) {
+    return res.status(409).json({ error: 'That email is already in use' });
+  }
+
+  const token = crypto.randomBytes(32).toString('hex');
+  await prisma.emailChangeToken.create({
+    data: { token, userId: req.user.id, newEmail, expiresAt: new Date(Date.now() + 60 * 60 * 1000) },
+  });
+  // Same no-email-provider-yet situation as password-reset/request above.
+  console.log(`Email change requested for ${req.user.email} -> ${newEmail}: token=${token}`);
+  res.json({ message: 'Confirmation link sent to the new email address.' });
+});
+
+const confirmEmailChangeSchema = z.object({ token: z.string().min(1) });
+
+router.post('/email-change/confirm', async (req, res) => {
+  const parsed = confirmEmailChangeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'A token is required' });
+  }
+  const change = await prisma.emailChangeToken.findUnique({ where: { token: parsed.data.token } });
+  if (!change || change.usedAt || change.expiresAt < new Date()) {
+    return res.status(400).json({ error: 'This confirmation link is invalid or has expired' });
+  }
+
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: change.userId }, data: { email: change.newEmail } }),
+    prisma.emailChangeToken.update({ where: { token: change.token }, data: { usedAt: new Date() } }),
+  ]);
+  res.json({ message: 'Email updated.' });
 });
 
 const requestResetSchema = z.object({ email: z.string().email() });
@@ -140,6 +213,7 @@ function publicUser(user) {
     countryCode: user.countryCode,
     phoneNumber: user.phoneNumber,
     mustResetPassword: user.mustResetPassword,
+    dashboardLayout: user.dashboardLayout,
   };
 }
 

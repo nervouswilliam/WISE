@@ -1,16 +1,12 @@
 import { api, setToken } from './apiClient.js';
 
-// Auth now runs against the new independent backend (see ../../../server) instead of
-// Supabase Auth - the other half of Phase 1's proof-of-concept slice, alongside Products.
+// Auth runs against the new independent backend (see ../../../server) instead of
+// Supabase Auth.
 //
 // whoami()'s return shape intentionally mimics Supabase's old `user` object
 // ({ id, email, user_metadata }), since App.jsx/Layout.jsx/SettingsPage.jsx/
-// DashboardGrid.jsx all still read it that way and haven't been migrated yet - adapting
-// the new response at this boundary means those files don't need touching in Phase 1.
-//
-// Everything below the "not yet ported" marker still depends on an active Supabase
-// session that no longer exists now that login goes through the new backend instead -
-// they're Phase 2+ work (the Profile domain), not silently broken Supabase calls.
+// DashboardGrid.jsx all still read it that way - adapting the new response at this
+// boundary means those files don't need touching.
 
 const login = async (email, password) => {
   const { token } = await api.post('/api/auth/login', { email, password }, { auth: false });
@@ -30,15 +26,20 @@ const signup = async (formData) => {
 };
 
 const whoami = async () => {
-  const { user } = await api.get('/api/auth/me');
+  const { user, businessId, role, isStaff } = await api.get('/api/auth/me');
   return {
     id: user.id,
     email: user.email,
+    businessId,
+    role,
+    isStaff,
     user_metadata: {
       name: user.name,
+      email: user.email,
       imageUrl: user.imageUrl,
       countryCode: user.countryCode,
       phoneNumber: user.phoneNumber,
+      dashboardLayout: user.dashboardLayout,
     },
   };
 };
@@ -55,17 +56,27 @@ const confirmPasswordReset = async (token, newPassword) => {
   return api.post('/api/auth/password-reset/confirm', { token, newPassword }, { auth: false });
 };
 
-// --- Not yet ported (Phase 2+ Profile domain) ---
-// These used to call Supabase Auth directly, which no longer has an active session to
-// act on now that login goes through the new backend. Failing clearly here beats
-// silently hitting a Supabase error about a missing session.
-const notPortedYet = (name) => async () => {
-  throw new Error(`${name} isn't available yet - this moves to the new backend in a later phase.`);
+// userFields mirrors whoami()'s user_metadata shape (name/imageUrl/countryCode/
+// phoneNumber/dashboardLayout) - DashboardGrid/SettingsPage both call this with that
+// object spread with their own changes, same as the old Supabase updateUser(metadata) did.
+const updateUser = async (userFields) => {
+  const { user } = await api.put('/api/auth/me', userFields);
+  return user;
 };
 
-const updateUser = notPortedYet('Updating your profile');
-const changeEmail = notPortedYet('Changing your email');
-const deleteAccount = notPortedYet('Deleting your account');
+const changeEmail = async (newEmail) => {
+  return api.post('/api/auth/email-change/request', { newEmail });
+};
+
+const confirmEmailChange = async (token) => {
+  return api.post('/api/auth/email-change/confirm', { token }, { auth: false });
+};
+
+const deleteAccount = async () => {
+  await api.delete('/api/auth/me');
+  setToken(null);
+};
+
 const validateToken = async () => true; // the backend verifies the token on every request anyway
 
 export default {
@@ -79,4 +90,5 @@ export default {
   updateUser,
   deleteAccount,
   changeEmail,
+  confirmEmailChange,
 };

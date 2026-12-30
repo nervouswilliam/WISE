@@ -1,43 +1,44 @@
-import { supabase } from '../supabaseClient';
+import { api } from './apiClient.js';
 
-const getNotifications = async (userId, recent) => {
-    const { data, error } = await supabase
-        .from('notifications')
-        .select()
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(recent);
-    return { data, error };
+const getNotifications = async (_userId, recent) => {
+  try {
+    const data = await api.get(`/api/notifications?limit=${encodeURIComponent(recent)}`);
+    return { data, error: null };
+  } catch (error) {
+    return { data: null, error };
+  }
 };
 
-const getNotificationList = async (userId) => {
-    const { data, error } = await supabase
-        .from('notifications')
-        .select()
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
-    return { data, error };
+const getNotificationList = async (_userId) => {
+  try {
+    const data = await api.get('/api/notifications');
+    return { data, error: null };
+  } catch (error) {
+    return { data: null, error };
+  }
 };
 
 const markNotificationAsRead = async (notificationId) => {
-    const { data, error } = await supabase
-        .from('notifications')
-        .update({ read: true })
-        .eq('id', notificationId);
-    return { data, error };
+  try {
+    const data = await api.patch(`/api/notifications/${encodeURIComponent(notificationId)}/read`);
+    return { data, error: null };
+  } catch (error) {
+    return { data: null, error };
+  }
 };
 
 const deleteNotification = async (notificationId) => {
-    const { data, error } = await supabase
-        .from('notifications')
-        .delete()
-        .eq('id', notificationId);
-    return { data, error };
+  try {
+    await api.delete(`/api/notifications/${encodeURIComponent(notificationId)}`);
+    return { data: null, error: null };
+  } catch (error) {
+    return { data: null, error };
+  }
 };
 
 export default {
-    getNotifications,
-    getNotificationList,
-    markNotificationAsRead,
-    deleteNotification,
+  getNotifications,
+  getNotificationList,
+  markNotificationAsRead,
+  deleteNotification,
 };

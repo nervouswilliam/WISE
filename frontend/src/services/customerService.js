@@ -1,92 +1,77 @@
-import { supabase } from '../supabaseClient';
+import { api } from './apiClient.js';
 
-const getCustomerList = async (user) => {
-    const { data, error } = await supabase
-        .from('customers')
-        .select()
-        .eq('user_id', user.id)
-        .order('name', { ascending: true });
-    return { data, error };
+function toApiPayload(data) {
+    return {
+        name: data.name,
+        countryCode: data.country_code ?? data.countryCode ?? null,
+        phone: data.phone ?? null,
+        email: data.email ?? null,
+        address: data.address ?? null,
+        notes: data.notes ?? null,
+    };
+}
+
+const getCustomerList = async (_user) => {
+    try {
+        const data = await api.get('/api/customers');
+        return { data, error: null };
+    } catch (error) {
+        return { data: null, error };
+    }
 };
 
-const searchCustomer = async (user, query) => {
-    const { data, error } = await supabase
-        .from('customers')
-        .select()
-        .eq('user_id', user.id)
-        .or(`name.ilike.%${query}%,phone.ilike.%${query}%,email.ilike.%${query}%`)
-        .order('name', { ascending: true });
-
-    if (error) {
+const searchCustomer = async (_user, query) => {
+    try {
+        return await api.get(`/api/customers/search?q=${encodeURIComponent(query)}`);
+    } catch (error) {
         console.error('Error searching customers:', error);
         return [];
     }
-    return data;
 };
 
 const getCustomerDetail = async (id) => {
-    const { data, error } = await supabase
-        .from('customers')
-        .select()
-        .eq('id', id)
-        .single();
-    return { data, error };
+    try {
+        const data = await api.get(`/api/customers/${encodeURIComponent(id)}`);
+        return { data, error: null };
+    } catch (error) {
+        return { data: null, error };
+    }
 };
 
 const addCustomer = async (customerData) => {
-    const { data, error } = await supabase
-        .from('customers')
-        .insert([customerData])
-        .select();
-    return { data, error };
+    try {
+        const customer = await api.post('/api/customers', toApiPayload(customerData));
+        return { data: [customer], error: null };
+    } catch (error) {
+        return { data: null, error };
+    }
 };
 
 const editCustomer = async (id, customerData) => {
-    const { data, error } = await supabase
-        .from('customers')
-        .update(customerData)
-        .eq('id', id)
-        .select();
-    return { data, error };
+    try {
+        const customer = await api.put(`/api/customers/${encodeURIComponent(id)}`, toApiPayload(customerData));
+        return { data: [customer], error: null };
+    } catch (error) {
+        return { data: null, error };
+    }
 };
 
 const deleteCustomer = async (id) => {
-    const { data, error } = await supabase
-        .from('customers')
-        .delete()
-        .eq('id', id);
-    return { data, error };
+    try {
+        await api.delete(`/api/customers/${encodeURIComponent(id)}`);
+        return { data: null, error: null };
+    } catch (error) {
+        return { data: null, error };
+    }
 };
 
-// Purchase history for a customer. Queries the raw transactions table for the
-// customer_id link (not the view, whose exact column set we can't assume), then
-// pulls totals/type for those same transaction ids from view_transaction.
-const getPurchaseHistory = async (user, customerId) => {
-    const { data: txRows, error: txError } = await supabase
-        .from('transactions')
-        .select('id, created_at')
-        .eq('customer_id', customerId)
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false });
-
-    if (txError || !txRows || txRows.length === 0) {
-        if (txError) console.error('Error fetching customer transactions:', txError);
+const getPurchaseHistory = async (_user, customerId) => {
+    try {
+        return await api.get(`/api/customers/${encodeURIComponent(customerId)}/purchase-history`);
+    } catch (error) {
+        console.error('Error fetching customer purchase history:', error);
         return [];
     }
-
-    const txIds = txRows.map((t) => t.id);
-    const { data: txDetails, error: detailsError } = await supabase
-        .from('view_transaction')
-        .select('transaction_id, total_amount, transaction_type, created_at')
-        .eq('user_id', user.id)
-        .in('transaction_id', txIds)
-        .order('created_at', { ascending: false });
-
-    if (detailsError) {
-        console.error('Error fetching customer transaction details:', detailsError);
-        return [];
-    }
-    return txDetails || [];
 };
 
 export default {

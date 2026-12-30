@@ -15,8 +15,12 @@
 //      applied: `npm run prisma:deploy` first.
 //   3. npm run migrate-from-supabase
 //
-// Safe to re-run: every insert uses upsert on the preserved primary key, so re-running
-// after a partial failure won't create duplicates.
+// Safe to re-run: tables with a preserved primary key (users, profiles, products,
+// customers, transactions, ...) upsert on it. Tables with no stable id across runs
+// (categories, suppliers, orders, notifications, expenses - all auto-increment, and
+// orders/notifications/expenses have no natural key to match on either) clear their
+// own slice first instead, so a re-run after a later table's failure redoes that
+// table cleanly rather than duplicating it.
 
 import 'dotenv/config';
 import pg from 'pg';
@@ -131,10 +135,19 @@ async function migrateTeamMembers(source) {
 // old id to the new one is kept for products/orders to resolve their foreign keys against.
 async function migrateCategories(source) {
   const { rows } = await source.query(`SELECT id, user_id, name FROM categories`);
+  // No natural key to upsert on (fresh auto-increment ids every run) - clear this
+  // table's own slice first so a re-run after a later table's failure doesn't
+  // duplicate it. Safe: products/categories_product (which reference it) are
+  // (re)populated later in this same run, against the fresh ids built below.
+  await prisma.categoriesProduct.deleteMany({});
+  await prisma.category.deleteMany({});
   const idMap = new Map();
   for (const row of rows) {
     const created = await prisma.category.create({ data: { userId: row.user_id, name: row.name } });
-    idMap.set(row.id, created.id);
+    // String(): pg returns categories.id (bigint) as a string but categories_product's
+    // category_id (int) as a number - without normalizing, idMap.get() below would
+    // silently miss on every row (different key types), dropping every category link.
+    idMap.set(String(row.id), created.id);
   }
   console.log(`categories: ${rows.length}`);
   return idMap;
@@ -144,6 +157,10 @@ async function migrateSuppliers(source) {
   const { rows } = await source.query(
     `SELECT id, user_id, name, country_code, phone, email, address, notes FROM suppliers`
   );
+  // Same reasoning as migrateCategories above.
+  await prisma.supplierProduct.deleteMany({});
+  await prisma.order.deleteMany({});
+  await prisma.supplier.deleteMany({});
   const idMap = new Map();
   for (const row of rows) {
     const created = await prisma.supplier.create({
@@ -157,7 +174,10 @@ async function migrateSuppliers(source) {
         notes: row.notes,
       },
     });
-    idMap.set(row.id, created.id);
+    // Normalized the same way as migrateCategories above, for consistency (suppliers'
+    // ids happen to be uuid-typed on both sides already, so this is a no-op here, but
+    // keeps the same safe pattern rather than relying on that happening to be true).
+    idMap.set(String(row.id), created.id);
   }
   console.log(`suppliers: ${rows.length}`);
   return idMap;
@@ -178,7 +198,9 @@ async function migrateProducts(source, categoryIdMap, supplierIdMap) {
         price: row.price,
         sellingPrice: row.selling_price,
         stock: row.stock,
-        lowStock: row.low_stock ?? 0,
+        // low_stock comes back as a string from the source table regardless of its
+        // declared column type, so coerce rather than pass it through as-is.
+        lowStock: row.low_stock != null ? parseInt(row.low_stock, 10) : 0,
         imageUrl: row.image_url,
       },
     });
@@ -186,28 +208,38 @@ async function migrateProducts(source, categoryIdMap, supplierIdMap) {
   console.log(`products: ${rows.length}`);
 
   const { rows: catLinks } = await source.query(`SELECT product_id, category_id FROM categories_product`);
+  let catLinksWritten = 0;
   for (const link of catLinks) {
-    const categoryId = categoryIdMap.get(link.category_id);
-    if (!categoryId) continue;
+    const categoryId = categoryIdMap.get(String(link.category_id));
+    if (!categoryId) {
+      console.warn(`categories_product: no mapped category for category_id=${link.category_id} (product ${link.product_id}) - skipping`);
+      continue;
+    }
     await prisma.categoriesProduct.upsert({
       where: { productId_categoryId: { productId: link.product_id, categoryId } },
       update: {},
       create: { productId: link.product_id, categoryId },
     });
+    catLinksWritten++;
   }
-  console.log(`categories_product: ${catLinks.length}`);
+  console.log(`categories_product: ${catLinksWritten}/${catLinks.length}`);
 
   const { rows: supLinks } = await source.query(`SELECT product_id, supplier_id FROM supplier_product`);
+  let supLinksWritten = 0;
   for (const link of supLinks) {
-    const supplierId = supplierIdMap.get(link.supplier_id);
-    if (!supplierId) continue;
+    const supplierId = supplierIdMap.get(String(link.supplier_id));
+    if (!supplierId) {
+      console.warn(`supplier_product: no mapped supplier for supplier_id=${link.supplier_id} (product ${link.product_id}) - skipping`);
+      continue;
+    }
     await prisma.supplierProduct.upsert({
       where: { productId_supplierId: { productId: link.product_id, supplierId } },
       update: {},
       create: { productId: link.product_id, supplierId },
     });
+    supLinksWritten++;
   }
-  console.log(`supplier_product: ${supLinks.length}`);
+  console.log(`supplier_product: ${supLinksWritten}/${supLinks.length}`);
 }
 
 async function migrateCustomers(source) {
@@ -282,14 +314,18 @@ async function migrateOrders(source, supplierIdMap) {
             subtotal, total_cost, status, expected_arrival, actual_arrival, notes, created_at
      FROM orders`
   );
+  // No natural key to upsert on - clear first so a re-run doesn't duplicate.
+  await prisma.order.deleteMany({});
   for (const row of rows) {
     await prisma.order.create({
       data: {
         productId: row.product_id,
         userId: row.user_id,
-        supplierId: row.supplier_id ? supplierIdMap.get(row.supplier_id) ?? null : null,
-        quantityOrdered: row.quantity_ordered,
-        quantityReceived: row.quantity_received ?? 0,
+        supplierId: row.supplier_id ? supplierIdMap.get(String(row.supplier_id)) ?? null : null,
+        // Several integer columns in the source come back as strings regardless of
+        // their declared column type (same issue as products.low_stock above).
+        quantityOrdered: parseInt(row.quantity_ordered, 10),
+        quantityReceived: row.quantity_received != null ? parseInt(row.quantity_received, 10) : 0,
         unitPrice: row.unit_price,
         subtotal: row.subtotal,
         totalCost: row.total_cost,
@@ -308,6 +344,8 @@ async function migrateNotifications(source) {
   const { rows } = await source.query(
     `SELECT user_id, product_id, message, type, sent, read, created_at FROM notifications`
   );
+  // No natural key to upsert on - clear first so a re-run doesn't duplicate.
+  await prisma.notification.deleteMany({});
   for (const row of rows) {
     await prisma.notification.create({
       data: {
@@ -333,6 +371,8 @@ async function migrateExpenses(source) {
     return;
   }
   const { rows } = await source.query(`SELECT * FROM expenses`);
+  // No natural key to upsert on - clear first so a re-run doesn't duplicate.
+  await prisma.expense.deleteMany({});
   for (const row of rows) {
     await prisma.expense.create({
       data: {

@@ -1,55 +1,76 @@
 # Wisely server
 
 Independent Node.js/Express + PostgreSQL backend for Wisely, replacing direct
-frontend-to-Supabase calls. See `../.claude` plan history for the full context on why this
-exists; short version: real, version-controlled business logic and auth instead of
-Supabase dashboard-only RPCs and RLS-as-the-only-boundary, plus moving off Supabase's
-free-tier Postgres (which was auto-pausing the site).
+frontend-to-Supabase calls for the domains it covers. Real, version-controlled business
+logic and its own JWT auth, instead of Supabase dashboard-only RPCs and RLS-as-the-only
+-boundary.
 
-**Phase 1 scope** (this is a multi-phase migration - see the project plan): auth, and the
-Products/Categories/Suppliers domain, fully ported end to end. Every other domain
-(Team/CRM/Orders/Sales/Reports/Notifications/Branding/Expenses/Chatbot/Excel imports)
-still runs on Supabase for now and is ported the same way in later work.
+**The database is still physically hosted on Supabase** - deliberately. Its tables live
+in their own Postgres schema (`wisely_app`), separate from the original `public` schema
+the not-yet-migrated parts of the app still query directly, so the two coexist in the
+same Supabase project without colliding. This avoids standing up (and paying for, or
+hitting the free-tier 30-day expiry of) a second Postgres instance, while a daily cron
+job (see `render.yaml`) keeps the whole Supabase project active so it never pauses -
+this backend doesn't depend on Supabase's Auth/RLS/dashboard-only-RPC layer at all
+anymore, just its Postgres hosting.
+
+**Phase 1 scope** (this is a multi-phase migration): auth, and the Products/Categories/
+Suppliers domain, fully ported end to end. Every other domain (Team/CRM/Orders/Sales/
+Reports/Notifications/Branding/Expenses/Chatbot/Excel imports) still runs on Supabase's
+`public` schema via the frontend's direct Supabase calls, for now.
 
 ## Local setup
 
 1. `npm install`
-2. Copy `.env.example` to `.env` and fill in `DATABASE_URL` (a local or Railway Postgres)
-   and `JWT_SECRET` (any long random string).
-3. `npm run prisma:deploy` - applies the schema in `prisma/migrations/`.
-4. `npm run dev` - starts the API on `http://localhost:8080` (or `PORT` if set), restarting
-   on file changes.
+2. Copy `.env.example` to `.env` and fill in `DATABASE_URL`/`SUPABASE_DATABASE_URL` (see
+   the comments in `.env.example` - both point at the same Supabase project, different
+   schema) and `JWT_SECRET` (any long random string).
+3. `npm run prisma:deploy` - creates the `wisely_app` schema and applies the schema to it.
+4. `npm run dev` - starts the API on `http://localhost:8080` (or `PORT` if set).
 
 Check it's up: `curl http://localhost:8080/health` should return `{"ok":true}`.
 
 ## Migrating existing data from Supabase
 
-1. In the Supabase dashboard: **Settings -> Database -> Connection string (URI)**. Copy it
-   into `SUPABASE_DATABASE_URL` in `.env`.
-2. Make sure `DATABASE_URL` (this backend's own database) already has the schema applied
-   (`npm run prisma:deploy`).
+1. Fill in both `DATABASE_URL` and `SUPABASE_DATABASE_URL` in `.env` (see above).
+2. `npm run prisma:deploy` first, so the destination schema/tables exist.
 3. `npm run migrate-from-supabase`
 
-This copies every table's data, preserving UUIDs so foreign keys stay valid. **Passwords
-cannot be migrated** - every migrated account gets `mustResetPassword: true` and needs to
-go through `POST /api/auth/password-reset/request` once before they can log in. Safe to
-re-run if it fails partway through (every insert upserts on the preserved primary key).
+Copies every table's data from the `public` schema into `wisely_app`, preserving UUIDs
+so foreign keys stay valid. **Passwords cannot be migrated** - every migrated account
+gets `mustResetPassword: true` and needs `POST /api/auth/password-reset/request` once
+before they can log in. Safe to re-run if it fails partway through (every insert upserts
+on the preserved primary key).
 
-## Deploying to Railway
+## Deploying to Vercel
 
-1. Push this repo to GitHub (already done) and create a new Railway project from it,
-   pointing the service's root directory at `server/`.
-2. Add a Postgres database in the same Railway project - Railway wires `DATABASE_URL`
-   into the app service automatically.
-3. Set the remaining environment variables on the service: `JWT_SECRET`, `JWT_EXPIRES_IN`,
-   `CORS_ORIGINS` (your deployed frontend's origin, e.g. `https://www.wisely.id`).
-4. Deploy. `railway.json` already tells Railway to run `npm run build` (generates the
-   Prisma client and applies migrations) before `npm start`.
-5. Once it's live, run the data migration once against the Railway database: set
-   `DATABASE_URL` in your local `.env` to the Railway Postgres's connection string
-   (from the Railway dashboard) and `SUPABASE_DATABASE_URL` to Supabase's, then
-   `npm run migrate-from-supabase` from your own machine.
-6. Update the frontend's `VITE_API_BASE_URL` to the Railway-deployed URL and redeploy it.
+Deployed as its own Vercel Project, separate from the frontend's - a Vercel Project is
+one build config/root directory/domain, so a monorepo with two deployable apps needs two
+Projects pointed at the same GitHub repo, each with a different **Root Directory**.
+Express runs here as a single Vercel Function (`src/index.js`'s `export default app` -
+see `src/index.js`), not rewritten route-by-route.
+
+1. Push to GitHub (already done).
+2. In the Vercel dashboard: **Add New -> Project**, import this repo. When asked for the
+   **Root Directory**, set it to `server`. Vercel auto-detects the Express app.
+3. Add environment variables (Project Settings -> Environment Variables):
+   `DATABASE_URL` (with `?schema=wisely_app`, same as local setup), `JWT_SECRET`,
+   `JWT_EXPIRES_IN`, `CRON_SECRET` (any long random string), and `CORS_ORIGINS` (your
+   deployed frontend's origin).
+4. Deploy. The build step runs `npm run build` (`prisma generate` only - migrations are
+   NOT run automatically on every deploy; see step 5).
+5. Before the first deploy serves real traffic, apply the schema once from your own
+   machine (with `.env` pointed at the same Supabase project): `npm run prisma:deploy`.
+   Then run the data migration once: `npm run migrate-from-supabase`.
+6. `vercel.json` already defines the daily Supabase keep-alive cron
+   (`GET /api/cron/keep-alive`, once a day - the minimum interval Vercel's free Hobby
+   plan allows) - no extra setup needed beyond the env vars above.
+7. Update the frontend's `VITE_API_BASE_URL` to the deployed Vercel URL and redeploy it.
+
+Vercel Functions on the free Hobby plan have execution/usage caps (1M invocations/month,
+a 300s max duration) and every invocation can open a fresh Postgres connection - handled
+here via `@prisma/adapter-pg` + `@vercel/functions`' `attachDatabasePool` (see
+`src/lib/prisma.js`), Prisma's documented pattern for serverless connection pooling.
 
 ## API
 

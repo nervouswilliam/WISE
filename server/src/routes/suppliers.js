@@ -6,12 +6,26 @@ import { requireAuth, requireArea } from '../middleware/auth.js';
 const router = Router();
 router.use(requireAuth, requireArea('suppliers'));
 
+// snake_case to match the frontend's existing Supabase-era field names (see
+// products.js's serializeProduct for the same pattern).
+function serializeSupplier(supplier) {
+  return {
+    id: supplier.id,
+    name: supplier.name,
+    country_code: supplier.countryCode,
+    phone: supplier.phone,
+    email: supplier.email,
+    address: supplier.address,
+    notes: supplier.notes,
+  };
+}
+
 router.get('/', async (req, res) => {
   const suppliers = await prisma.supplier.findMany({
     where: { userId: req.auth.businessId },
     orderBy: { name: 'asc' },
   });
-  res.json(suppliers);
+  res.json(suppliers.map(serializeSupplier));
 });
 
 router.get('/:id', async (req, res) => {
@@ -19,7 +33,7 @@ router.get('/:id', async (req, res) => {
     where: { id: Number(req.params.id), userId: req.auth.businessId },
   });
   if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
-  res.json(supplier);
+  res.json(serializeSupplier(supplier));
 });
 
 const supplierSchema = z.object({
@@ -39,7 +53,7 @@ router.post('/', async (req, res) => {
   const supplier = await prisma.supplier.create({
     data: { ...parsed.data, userId: req.auth.businessId },
   });
-  res.status(201).json(supplier);
+  res.status(201).json(serializeSupplier(supplier));
 });
 
 router.put('/:id', async (req, res) => {

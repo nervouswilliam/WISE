@@ -1,19 +1,11 @@
-import { supabase } from '../supabaseClient';
+import { api } from './apiClient.js';
 
-// Talks to the `chatbot` Supabase Edge Function (supabase/functions/chatbot). `invoke`
-// automatically attaches the current session's access token, which the function uses to
-// run every query under this user's own RLS policies - see the function for details.
+// Talks to the new backend's /api/chatbot route (ported from the `chatbot` Supabase Edge
+// Function - see server/src/routes/chatbot.js), which proxies to Groq with a snapshot of
+// this business's own data as grounding context.
 const askChatbot = async (message) => {
-  const { data, error } = await supabase.functions.invoke('chatbot', {
-    body: { message },
-  });
-
-  if (error) {
-    console.error('Error calling chatbot:', error);
-    throw error;
-  }
-
-  return data.reply;
+  const { reply } = await api.post('/api/chatbot', { message });
+  return reply;
 };
 
 export default { askChatbot };

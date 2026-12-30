@@ -13,8 +13,21 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  // Supabase's pooled connections split by mode: DATABASE_URL (transaction mode, port
+  // 6543) is what the running app uses; migrations need DDL + advisory locks that
+  // transaction-mode pooling doesn't reliably support, so `prisma migrate`/`db push`
+  // use DIRECT_URL (session mode, port 5432) instead. Both point at the same Supabase
+  // pooler host - Supabase's actual "direct" (unpooled) host is IPv6-only, unreachable
+  // from most hosting/CI environments, so the session pooler stands in for it here.
+  directUrl = env("DIRECT_URL")
+  // Every model below is explicitly @@schema("wisely_app") rather than relying on a
+  // connection-level search_path/?schema= param: Supabase's transaction-mode pooler
+  // (what the app's driver-adapter runtime connection goes through) doesn't reliably
+  // honor per-connection search_path, so the schema has to be baked into each query
+  // at the Prisma level instead.
+  schemas   = ["wisely_app"]
 }
 
 // Replaces Supabase Auth's auth.users. Credentials live here; `must_reset_password` is
@@ -29,6 +42,10 @@ model User {
   imageUrl           String?  @map("image_url")
   countryCode        String?  @map("country_code")
   phoneNumber        String?  @map("phone_number")
+  // Per-user dashboard widget layout (DashboardGrid.jsx) - was stored in Supabase Auth's
+  // user_metadata JSON blob; there's no equivalent free-form bag on a plain users table,
+  // so it gets its own column instead.
+  dashboardLayout    Json?    @map("dashboard_layout")
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @updatedAt @map("updated_at")
 
@@ -45,8 +62,10 @@ model User {
   expenses           Expense[]
   orders             Order[]
   passwordResetTokens PasswordResetToken[]
+  emailChangeTokens   EmailChangeToken[]
 
   @@map("users")
+  @@schema("wisely_app")
 }
 
 model PasswordResetToken {
@@ -59,6 +78,24 @@ model PasswordResetToken {
   createdAt DateTime @default(now()) @map("created_at")
 
   @@map("password_reset_tokens")
+  @@schema("wisely_app")
+}
+
+// Same confirm-link pattern as PasswordResetToken, for SettingsPage's "Change Email"
+// flow - newEmail only takes effect once the link is confirmed, so a mistyped/someone
+// else's address can't silently take over the account.
+model EmailChangeToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  newEmail  String   @map("new_email")
+  expiresAt DateTime @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("email_change_tokens")
+  @@schema("wisely_app")
 }
 
 // Single source of truth for a user's name/picture, visible to everyone in the same
@@ -73,6 +110,7 @@ model Profile {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("profiles")
+  @@schema("wisely_app")
 }
 
 // Per-business branding (company name + logo), keyed by the owner - shown to the owner
@@ -85,17 +123,22 @@ model BusinessProfile {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@map("business_profile")
+  @@schema("wisely_app")
 }
 
 enum TeamRole {
   manager
   cashier
   purchasing
+
+  @@schema("wisely_app")
 }
 
 enum TeamMemberStatus {
   pending
   active
+
+  @@schema("wisely_app")
 }
 
 // Staff linked to an owner's business. A member_user_id of null + status=pending means
@@ -113,6 +156,7 @@ model TeamMember {
   joinedAt       DateTime?         @map("joined_at")
 
   @@map("team_members")
+  @@schema("wisely_app")
 }
 
 model Category {
@@ -123,6 +167,7 @@ model Category {
   products CategoriesProduct[]
 
   @@map("categories")
+  @@schema("wisely_app")
 }
 
 model Supplier {
@@ -139,6 +184,7 @@ model Supplier {
   orders      Order[]
 
   @@map("suppliers")
+  @@schema("wisely_app")
 }
 
 // Products use a human-entered SKU-style id (e.g. "PK001"), not a generated one -
@@ -161,6 +207,7 @@ model Product {
   notifications Notification[]
 
   @@map("products")
+  @@schema("wisely_app")
 }
 
 model CategoriesProduct {
@@ -171,6 +218,7 @@ model CategoriesProduct {
 
   @@id([productId, categoryId])
   @@map("categories_product")
+  @@schema("wisely_app")
 }
 
 model SupplierProduct {
@@ -181,6 +229,7 @@ model SupplierProduct {
 
   @@id([productId, supplierId])
   @@map("supplier_product")
+  @@schema("wisely_app")
 }
 
 model Customer {
@@ -197,6 +246,7 @@ model Customer {
   transactions Transaction[]
 
   @@map("customers")
+  @@schema("wisely_app")
 }
 
 // transaction_type_id 1 = sale (the only value this app has ever actually used - no
@@ -219,6 +269,7 @@ model Transaction {
   items             TransactionItem[]
 
   @@map("transactions")
+  @@schema("wisely_app")
 }
 
 model TransactionItem {
@@ -234,12 +285,15 @@ model TransactionItem {
   paymentMethod String?     @map("payment_method")
 
   @@map("transaction_items")
+  @@schema("wisely_app")
 }
 
 enum OrderStatus {
   Pending
   Done
   Cancelled
+
+  @@schema("wisely_app")
 }
 
 // A restock order for one product. "Done" with actual_arrival set means stock has
@@ -257,7 +311,7 @@ model Order {
   quantityReceived Int         @default(0) @map("quantity_received")
   unitPrice        Decimal     @map("unit_price") @db.Decimal(14, 2)
   subtotal         Decimal     @db.Decimal(14, 2)
-  totalCost        Decimal     @map("total_cost") @db.Decimal(14, 2)
+  totalCost        Decimal?    @map("total_cost") @db.Decimal(14, 2)
   status           OrderStatus @default(Pending)
   expectedArrival  DateTime?   @map("expected_arrival")
   actualArrival    DateTime?   @map("actual_arrival")
@@ -265,6 +319,7 @@ model Order {
   createdAt        DateTime    @default(now()) @map("created_at")
 
   @@map("orders")
+  @@schema("wisely_app")
 }
 
 model Notification {
@@ -280,6 +335,7 @@ model Notification {
   createdAt DateTime @default(now()) @map("created_at")
 
   @@map("notifications")
+  @@schema("wisely_app")
 }
 
 model Expense {
@@ -293,4 +349,5 @@ model Expense {
   createdAt   DateTime @default(now()) @map("created_at")
 
   @@map("expenses")
+  @@schema("wisely_app")
 }
